@@ -438,6 +438,8 @@ final class WindowManager {
         if checkFrontmost { borderFrontmostPID = frontmostPID() }
         guard isEnabled, config.border,
               let id = state.focusedWindow, isVisible(id),
+              // A lone window needs no outline to show which one has focus.
+              state.visibleWindowCount(inWorkspaceOf: id) > 1,
               let window = windows[id],
               let frame = animationFrames[id] ?? window.element.frame
         else {

@@ -50,6 +50,32 @@ struct StateTests {
     }
 
     @Test
+    func defaultLayoutHasNoGaps() {
+        var state = WMState()
+        state.setMonitors([screen])
+        state.addWindow(1)
+        state.addWindow(2)
+        state.focus(2)
+        #expect(frame(state, 1) == CGRect(x: 0, y: 0, width: 500, height: 600))
+        #expect(frame(state, 2) == CGRect(x: 500, y: 0, width: 500, height: 600))
+    }
+
+    @Test
+    func visibleWindowCountSkipsParkedColumns() {
+        var state = makeState(windows: [1])
+        #expect(state.visibleWindowCount(inWorkspaceOf: 1) == 1)
+        state.addWindow(2)
+        state.focus(2)
+        #expect(state.visibleWindowCount(inWorkspaceOf: 2) == 2)
+        state.addWindow(3)
+        state.focus(3)
+        // Column 1 scrolls offscreen.
+        #expect(state.visibleWindowCount(inWorkspaceOf: 3) == 2)
+        state.perform(.maximizeColumn)
+        #expect(state.visibleWindowCount(inWorkspaceOf: 3) == 1)
+    }
+
+    @Test
     func focusScrollsTheStripAndHidesColumnsOffscreen() {
         var state = makeState(windows: [1, 2, 3])
         #expect(isHidden(state, 1))

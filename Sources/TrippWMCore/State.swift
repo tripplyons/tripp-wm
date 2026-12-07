@@ -7,7 +7,7 @@ public struct LayoutSettings: Equatable, Sendable {
     public var defaultColumnWidth: Double
 
     public init(
-        gaps: Double = 8,
+        gaps: Double = 0,
         columnWidths: [Double] = [1.0 / 3, 0.5, 2.0 / 3, 1],
         defaultColumnWidth: Double = 0.5
     ) {
@@ -298,6 +298,22 @@ public struct WMState: Sendable {
             }
         }
         return placements
+    }
+
+    /// Counts the windows on screen in the workspace that holds a window.
+    /// Columns parked offscreen do not count; floating windows do.
+    public func visibleWindowCount(inWorkspaceOf id: WindowID) -> Int {
+        guard let name = workspaceName(of: id),
+              monitor(showing: name) != nil,
+              let workspace = workspace(named: name)
+        else { return 0 }
+        let placements = layout()
+        return workspace.allWindows.filter { other in
+            switch placements[other] {
+            case .tiled?, .floating?: return true
+            case .hidden?, nil: return false
+            }
+        }.count
     }
 
     public func monitor(withID id: MonitorID) -> Monitor? {

@@ -1,7 +1,7 @@
 # tripp-wm reloads this file when it changes. Command list: tripp-wmctl --help
 
 # Space between columns, stacked windows, and screen edges, in points.
-gaps = 8
+gaps = 0
 # Column widths, as fractions of the screen, that cycle-width steps through.
 column-widths = [0.333, 0.5, 0.667, 1.0]
 default-column-width = 0.5
