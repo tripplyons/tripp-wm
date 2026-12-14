@@ -9,10 +9,13 @@ struct ScreenWarmthTests {
 
     @Test func offIsIdentityAndMaximumReducesBlueMost() {
         #expect(original.warmed(by: 0) == original)
+        let halfway = original.warmed(by: 0.5)
+        #expect(abs(halfway.green[2] - 0.665) < 0.00001)
+        #expect(abs(halfway.blue[2] - 0.36) < 0.00001)
         let warm = original.warmed(by: 1)
         #expect(warm.red == original.red)
-        #expect(abs(warm.green[2] - 0.665) < 0.00001)
-        #expect(abs(warm.blue[2] - 0.36) < 0.00001)
+        #expect(abs(warm.green[2] - 0.38) < 0.00001)
+        #expect(warm.blue == [0, 0, 0])
         #expect(warm.isValid)
         #expect(warm.red[0] == 0 && warm.green[0] == 0 && warm.blue[0] == 0)
     }

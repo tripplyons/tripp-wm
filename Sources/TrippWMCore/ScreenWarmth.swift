@@ -21,13 +21,13 @@ public struct DisplayGammaTable: Equatable, Sendable {
     }
 
     /// A manual strength, not a calibrated color temperature. At maximum,
-    /// retain red while reducing green by 30% and blue by 60%.
+    /// retain red while reducing green by 60% and blue by 100%.
     public func warmed(by amount: Double) -> DisplayGammaTable {
         let strength = Float(ScreenWarmthController.clamp(amount))
         return DisplayGammaTable(
             red: red,
-            green: green.map { $0 * (1 - 0.30 * strength) },
-            blue: blue.map { $0 * (1 - 0.60 * strength) }
+            green: green.map { $0 * (1 - 0.60 * strength) },
+            blue: blue.map { $0 * max(0, 1 - 1.20 * strength) }
         )
     }
 }
