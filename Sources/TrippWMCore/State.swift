@@ -138,6 +138,24 @@ public struct WMState: Sendable {
         update(name) { Self.detach(id, from: &$0) }
     }
 
+    /// Gives a window's exact place in the layout to another window, such as
+    /// the native tab that was just selected in its tab group.
+    public mutating func replaceWindow(_ old: WindowID, with new: WindowID) {
+        guard let name = workspaceName(of: old), !contains(new) else {
+            return
+        }
+        update(name) { workspace in
+            if let index = workspace.floating.firstIndex(of: old) {
+                workspace.floating[index] = new
+                if workspace.focusedFloating == old {
+                    workspace.focusedFloating = new
+                }
+            } else if let (column, row) = workspace.position(of: old) {
+                workspace.columns[column].windows[row] = new
+            }
+        }
+    }
+
     /// Focuses a window that macOS or the pointer selected, showing its
     /// workspace when it was hidden. Scrolling is off for pointer focus so
     /// that the strip does not move under a resting pointer.

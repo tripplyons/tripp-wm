@@ -39,6 +39,12 @@ final class WindowManager {
         var floatingFrame: CGRect?
         /// Minimized or in a hidden app; out of the layout until it returns.
         var suspendedWorkspace: String?
+        /// Where the window server last showed it.
+        var lastFrame: CGRect?
+        /// When it was first seen off screen without being minimized or hidden.
+        var goneSince: Date?
+        /// Destroyed, but another tab of its group may take over its slot.
+        var isClosing = false
     }
 
     private static let appNotifications = [
@@ -58,11 +64,24 @@ final class WindowManager {
     /// they are ignored for this long.
     private static let focusSettleTime: TimeInterval = 0.4
 
+    /// How long a new window that may be a native tab, or the slot of a closed
+    /// tab, waits for macOS to finish the tab switch.
+    private static let tabSettleTime: TimeInterval = 0.3
+    /// How long a window may stay off screen before it leaves the layout.
+    private static let goneSettleTime: TimeInterval = 1
+    private static let tabRecheckInterval: TimeInterval = 0.05
+
     private(set) var isEnabled = true
     private(set) var state: WMState
     private var config: Config
     private var apps: [pid_t: TrackedApp] = [:]
     private var windows: [WindowID: TrackedWindow] = [:]
+    /// Windows that left the layout because they are off screen, mostly
+    /// unselected native tabs.
+    private var inactiveTabs: [WindowID: pid_t] = [:]
+    /// New windows that wait to be told apart from native tabs.
+    private var heldWindows: [WindowID: Date] = [:]
+    private var tabRechecks: Set<pid_t> = []
     private var pendingFocus: (id: WindowID?, until: Date)?
     private let border = Border()
     private var actionModeOn = false
@@ -118,6 +137,7 @@ final class WindowManager {
                 for pid in self.trackUnlistedApps() {
                     self.scan(pid)
                 }
+                self.checkTabs()
             }
         }
     }
@@ -506,6 +526,9 @@ final class WindowManager {
         }
         pendingFocus = nil
         if windows[id] == nil {
+            settleTabs(pid)
+        }
+        if windows[id] == nil {
             _ = adopt(element, pid: pid, add: true)
         }
         guard state.contains(id) else {
@@ -637,6 +660,7 @@ final class WindowManager {
             windows[id] = nil
             state.removeWindow(id)
         }
+        inactiveTabs = inactiveTabs.filter { $0.value != pid }
         if let app = apps.removeValue(forKey: pid) {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(app.observer), .defaultMode)
         }
@@ -644,6 +668,7 @@ final class WindowManager {
     }
 
     private func scan(_ pid: pid_t) {
+        settleTabs(pid)
         var changed = false
         for element in apps[pid]?.element.windows ?? [] {
             changed = adopt(element, pid: pid, add: true) != nil || changed
@@ -662,16 +687,207 @@ final class WindowManager {
               !element.bool("AXFullScreen"),
               let app = apps[pid]
         else { return nil }
-        for name in Self.windowNotifications {
-            AXObserverAddNotification(app.observer, element, name as CFString, refcon)
+        let isMinimized = element.bool(kAXMinimizedAttribute)
+        if add, !isMinimized, holdsAsPossibleTab(id, pid: pid) {
+            return nil
         }
-        windows[id] = TrackedWindow(element: element, pid: pid)
-        if element.bool(kAXMinimizedAttribute) {
+        track(element, id: id, app: app, pid: pid)
+        if isMinimized {
             windows[id]?.suspendedWorkspace = ""
         } else if add {
             addToState(id, atEnd: false)
         }
         return id
+    }
+
+    private func track(_ element: AXUIElement, id: WindowID, app: TrackedApp, pid: pid_t) {
+        for name in Self.windowNotifications {
+            AXObserverAddNotification(app.observer, element, name as CFString, refcon)
+        }
+        windows[id] = TrackedWindow(element: element, pid: pid)
+        inactiveTabs[id] = nil
+        heldWindows[id] = nil
+    }
+
+    // MARK: Native tabs
+
+    /// Gives the slots of tabs that left the screen to the tabs that replaced
+    /// them, and drops windows that stay off screen from the layout.
+    private func settleTabs(_ pid: pid_t) {
+        guard let app = apps[pid], let server = WindowList.windows() else { return }
+        let now = Date()
+        var gone: [NativeTabs.Tile] = []
+        for (id, window) in windows where window.pid == pid && state.contains(id) {
+            if !window.isClosing {
+                if let shown = server[id], shown.isOnScreen {
+                    windows[id]?.lastFrame = shown.frame
+                    windows[id]?.goneSince = nil
+                    continue
+                }
+                guard WindowList.isOrderedOut(id), !window.element.bool(kAXMinimizedAttribute) else {
+                    windows[id]?.goneSince = nil
+                    continue
+                }
+            }
+            if window.goneSince == nil {
+                windows[id]?.goneSince = now
+            }
+            gone.append(tile(id, server: server))
+        }
+        // A hidden app's windows are off screen too; they are suspended when
+        // macOS reports that it was hidden.
+        guard !gone.isEmpty, !app.element.bool(kAXHiddenAttribute) else { return }
+
+        let focused = app.element.element(kAXFocusedWindowAttribute)
+        var elements: [WindowID: AXUIElement] = [:]
+        for element in app.element.windows + [focused].compactMap({ $0 }) {
+            if let id = element.windowID, windows[id] == nil, server[id]?.isOnScreen == true,
+               element.string(kAXRoleAttribute) == kAXWindowRole,
+               element.string(kAXSubroleAttribute) == kAXStandardWindowSubrole,
+               !element.bool("AXFullScreen")
+            {
+                elements[id] = element
+            }
+        }
+        let candidates = elements.keys.compactMap { id in
+            server[id].map { NativeTabs.Candidate(id: id, frame: $0.frame) }
+        }
+        var changed = false
+        var takeFocus = false
+        for (old, new) in NativeTabs.replacements(
+            for: gone, candidates: candidates, focused: focused?.windowID
+        ) {
+            guard let element = elements[new], let previous = windows[old] else { continue }
+            track(element, id: new, app: app, pid: pid)
+            windows[new]?.parked = previous.parked
+            windows[new]?.floatingFrame = previous.floatingFrame
+            windows[new]?.lastFrame = server[new]?.frame
+            state.replaceWindow(old, with: new)
+            stripLayout[new] = stripLayout.removeValue(forKey: old)
+            if let pending = pendingFocus, pending.id == old {
+                pendingFocus = (new, pending.until)
+            }
+            forget(old, pid: pid)
+            changed = true
+        }
+        var isWaiting = false
+        for tile in gone {
+            guard let window = windows[tile.id], let since = window.goneSince else { continue }
+            let limit = window.isClosing ? Self.tabSettleTime : Self.goneSettleTime
+            guard now.timeIntervalSince(since) >= limit else {
+                isWaiting = true
+                continue
+            }
+            let hadFocus = state.focusedWindow == tile.id
+            state.removeWindow(tile.id)
+            forget(tile.id, pid: pid)
+            changed = true
+            // Leave focus alone when macOS already moved it to another window.
+            takeFocus = takeFocus || window.isClosing
+                || (hadFocus && focused == nil && frontmostPID() == pid)
+        }
+        if changed {
+            apply(focus: takeFocus)
+        }
+        if isWaiting {
+            recheckTabs(pid)
+        }
+    }
+
+    /// Stops tracking a window that is no longer in the layout. It is adopted
+    /// again if it comes back on screen, such as a tab that is selected again.
+    private func forget(_ id: WindowID, pid: pid_t) {
+        if windows[id]?.isClosing == false {
+            inactiveTabs[id] = pid
+        }
+        windows[id] = nil
+        animations[id] = nil
+        animationFrames[id] = nil
+    }
+
+    private func tile(_ id: WindowID, server: [WindowID: WindowList.Entry]) -> NativeTabs.Tile {
+        var frames = [server[id]?.frame, windows[id]?.lastFrame].compactMap { $0 }
+        // A destroyed window has no frame left to read.
+        if windows[id]?.isClosing == true, case let .tiled(rect)? = state.layout()[id] {
+            frames.append(rect)
+        }
+        return NativeTabs.Tile(id: id, frames: frames)
+    }
+
+    /// Whether to wait before adding a new window, because it is not on screen
+    /// yet or covers a window of its app that it may be about to replace.
+    private func holdsAsPossibleTab(_ id: WindowID, pid: pid_t) -> Bool {
+        guard let server = WindowList.windows() else { return false }
+        if let entry = server[id], entry.isOnScreen {
+            let covered = windows.contains { other, window in
+                window.pid == pid && state.contains(other)
+                    && NativeTabs.covers(entry.frame, tile(other, server: server))
+            }
+            guard covered else { return false }
+        }
+        let since = heldWindows[id] ?? Date()
+        heldWindows[id] = since
+        if Date().timeIntervalSince(since) < Self.tabSettleTime {
+            recheckTabs(pid)
+            return true
+        }
+        guard server[id]?.isOnScreen != true, WindowList.isOrderedOut(id) else { return false }
+        // Never shown, so there is no window to lay out until it appears.
+        inactiveTabs[id] = pid
+        return true
+    }
+
+    /// Whether another tab may appear in place of a window that was destroyed.
+    private func mayHaveOtherTabs(_ id: WindowID, pid: pid_t) -> Bool {
+        guard let server = WindowList.windows() else { return false }
+        let closed = tile(id, server: server)
+        return server.contains { other, entry in
+            entry.pid == pid && other != id && windows[other] == nil
+                && (inactiveTabs[other] != nil || NativeTabs.sharesOrigin(entry.frame, with: closed))
+        }
+    }
+
+    private func recheckTabs(_ pid: pid_t) {
+        guard tabRechecks.insert(pid).inserted else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.tabRecheckInterval) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.tabRechecks.remove(pid)
+                self.scan(pid)
+                self.heldWindows = self.heldWindows.filter {
+                    Date().timeIntervalSince($0.value) < Self.tabSettleTime
+                }
+                self.syncFocus()
+            }
+        }
+    }
+
+    /// Catches tab changes that sent no notification. Runs every second, so it
+    /// only talks to apps whose windows went off screen or came back.
+    private func checkTabs() {
+        guard let server = WindowList.windows() else { return }
+        var pids: Set<pid_t> = []
+        for (id, window) in windows where state.contains(id) {
+            if let entry = server[id], entry.isOnScreen {
+                windows[id]?.lastFrame = entry.frame
+                windows[id]?.goneSince = nil
+            } else if WindowList.isOrderedOut(id) {
+                pids.insert(window.pid)
+            }
+        }
+        for (id, pid) in inactiveTabs {
+            guard let entry = server[id] else {
+                inactiveTabs[id] = nil
+                continue
+            }
+            if entry.isOnScreen {
+                inactiveTabs[id] = nil
+                pids.insert(pid)
+            }
+        }
+        for pid in pids {
+            recheckTabs(pid)
+        }
     }
 
     private func addToState(_ id: WindowID, atEnd: Bool, workspace: String? = nil) {
@@ -717,6 +933,7 @@ final class WindowManager {
             guard let pid = element.pid else {
                 return
             }
+            settleTabs(pid)
             if adopt(element, pid: pid, add: true) != nil {
                 apply(focus: false)
                 syncFocus()
@@ -727,9 +944,18 @@ final class WindowManager {
                 }
             }
         case kAXFocusedWindowChangedNotification:
+            if let pid = element.pid {
+                settleTabs(pid)
+            }
             syncFocus()
         case kAXUIElementDestroyedNotification:
             guard let id = trackedID(of: element) else {
+                return
+            }
+            if let pid = windows[id]?.pid, state.contains(id), mayHaveOtherTabs(id, pid: pid) {
+                windows[id]?.isClosing = true
+                windows[id]?.goneSince = nil
+                settleTabs(pid)
                 return
             }
             windows[id] = nil
@@ -785,8 +1011,50 @@ extension AXUIElement {
     }
 }
 
-/// Reads the window server's on-screen window list.
+@_silgen_name("CGSMainConnectionID")
+private func cgsMainConnectionID() -> Int32
+
+@_silgen_name("CGSCopySpacesForWindows")
+private func cgsCopySpaces(_ connection: Int32, _ mask: Int32, _ windows: CFArray) -> Unmanaged<CFArray>?
+
+/// Reads the window server's window list.
 enum WindowList {
+    struct Entry {
+        let pid: pid_t
+        let frame: CGRect
+        let isOnScreen: Bool
+    }
+
+    /// Every window in the managed layer, including those off screen, or nil
+    /// when the window server gives no answer.
+    static func windows() -> [WindowID: Entry]? {
+        let options: CGWindowListOption = [.optionAll, .excludeDesktopElements]
+        guard let list = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]],
+              !list.isEmpty
+        else { return nil }
+        var entries: [WindowID: Entry] = [:]
+        for info in list where (info[kCGWindowLayer as String] as? Int) == 0 {
+            guard let id = info[kCGWindowNumber as String] as? WindowID,
+                  let pid = info[kCGWindowOwnerPID as String] as? pid_t,
+                  let bounds = info[kCGWindowBounds as String] as? NSDictionary,
+                  let frame = CGRect(dictionaryRepresentation: bounds)
+            else { continue }
+            let isOnScreen = info[kCGWindowIsOnscreen as String] as? Bool ?? false
+            entries[id] = Entry(pid: pid, frame: frame, isOnScreen: isOnScreen)
+        }
+        return entries
+    }
+
+    /// Whether a window is on no macOS Space, as unselected native tabs are.
+    /// Windows that are off screen on another Space still belong to that Space.
+    static func isOrderedOut(_ id: WindowID) -> Bool {
+        let allSpaces: Int32 = 7
+        guard let spaces = cgsCopySpaces(
+            cgsMainConnectionID(), allSpaces, [NSNumber(value: id)] as CFArray
+        )?.takeRetainedValue() else { return false }
+        return CFArrayGetCount(spaces) == 0
+    }
+
     /// Process IDs of apps with on-screen windows in the managed layer.
     static func ownerPIDs() -> Set<pid_t> {
         let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]

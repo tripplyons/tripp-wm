@@ -107,6 +107,11 @@ that hand the keyboard elsewhere (`grid` and `exec`). The focus border turns
 gray while the mode is on; `mode-color` in `[border]` sets that color. Right
 Option held together with another key still types as Option.
 
+Native tabs, such as those in Ghostty, Finder, Safari, and Terminal, count as
+one window. Switching, opening, or closing a tab keeps the window's place, width,
+and workspace. A window that its app takes off screen leaves the layout after a
+second and rejoins when it returns.
+
 Resizing a tiled window with the mouse sets its column width. Windows that
 cannot be resized, and apps matched by a `[[rules]]` entry with `float = true`,
 float above the strip. A rule with `workspace = "N"` sends an app's new windows
