@@ -76,6 +76,30 @@ struct StateTests {
     }
 
     @Test
+    func fillsMonitorDetectsMaximizedWindows() {
+        var state = WMState(settings: LayoutSettings(gaps: 10))
+        let visible = CGRect(x: 0, y: 30, width: 1000, height: 570)
+        state.setMonitors([Monitor(id: 1, frame: screen.frame, visibleFrame: visible)])
+        state.addWindow(1)
+        state.addWindow(2)
+        state.focus(2)
+        let half = frame(state, 2)!
+        #expect(!state.fillsMonitor(2, frame: half))
+        #expect(!state.fillsMonitor(2, frame: CGRect(x: 100, y: 30, width: 900, height: 570)))
+        // Zoomed by its app, or native full screen, while the layout is half width.
+        #expect(state.fillsMonitor(2, frame: visible))
+        #expect(state.fillsMonitor(2, frame: screen.frame))
+        // Full width in the layout, before the app has resized, with a
+        // floating window that keeps the visible count above one.
+        state.addWindow(3, floating: true)
+        state.focus(2)
+        state.perform(.maximizeColumn)
+        #expect(state.visibleWindowCount(inWorkspaceOf: 2) == 2)
+        #expect(state.fillsMonitor(2, frame: half))
+        #expect(!state.fillsMonitor(3, frame: half))
+    }
+
+    @Test
     func focusScrollsTheStripAndHidesColumnsOffscreen() {
         var state = makeState(windows: [1, 2, 3])
         #expect(isHidden(state, 1))

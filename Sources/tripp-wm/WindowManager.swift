@@ -93,6 +93,8 @@ final class WindowManager {
     private var animationSessions: [pid_t: ApplicationAnimationSession] = [:]
     private var frameWriters: [pid_t: LatestValueWorker<[AnimationFrameUpdate]>] = [:]
     private var borderFrontmostPID: pid_t?
+    /// Whether the frontmost app's focused window is in native full screen.
+    private var borderCoveredByFullScreen = false
     private var stripLayout: [WindowID: Placement] = [:]
 
     /// Called after every layout so the status item can show the workspace.
@@ -455,13 +457,20 @@ final class WindowManager {
     }
 
     private func updateBorder(checkFrontmost: Bool = true) {
-        if checkFrontmost { borderFrontmostPID = frontmostPID() }
+        if checkFrontmost {
+            borderFrontmostPID = frontmostPID()
+            // The focused window may be a full-screen one outside the layout.
+            borderCoveredByFullScreen = borderFrontmostPID
+                .flatMap { apps[$0]?.element.element(kAXFocusedWindowAttribute) }?
+                .bool("AXFullScreen") ?? false
+        }
         guard isEnabled, config.border,
               let id = state.focusedWindow, isVisible(id),
               // A lone window needs no outline to show which one has focus.
               state.visibleWindowCount(inWorkspaceOf: id) > 1,
               let window = windows[id],
-              let frame = animationFrames[id] ?? window.element.frame
+              let frame = animationFrames[id] ?? window.element.frame,
+              !state.fillsMonitor(id, frame: frame)
         else {
             border.hide()
             return
@@ -470,6 +479,10 @@ final class WindowManager {
             // Keep the old outline until a requested app activation completes,
             // so cross-app focus changes can glide from it instead of snapping.
             if let pending = pendingFocus, pending.id == id, Date() < pending.until { return }
+            border.hide()
+            return
+        }
+        guard !borderCoveredByFullScreen else {
             border.hide()
             return
         }
@@ -589,6 +602,8 @@ final class WindowManager {
             for pid in self.apps.keys {
                 self.scan(pid)
             }
+            // Entering or leaving full screen changes the Space.
+            self.updateBorder()
         }
         NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,

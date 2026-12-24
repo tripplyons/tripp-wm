@@ -53,6 +53,8 @@ Accessibility calls do not consume the animation duration. Resizes suppress the
 app's native resize animation once per transition, not on every frame, and restore
 its Accessibility mode on completion or cancellation. This avoids repeated
 Accessibility-mode changes in Chrome during animated resizes.
+The border is hidden when the focused window is the only visible one, fills the
+monitor, or is in native full screen.
 Focus changes immediately. The border glides to the newly focused window,
 including changes in size, using `[animations.focus]`. Rapid focus changes retarget
 from the border's current position. The border follows moves of the same focused
@@ -177,8 +179,9 @@ On first start, grant tripp-wm two permissions in System
 Settings, Privacy & Security. With Accessibility, it starts managing windows a
 moment later, and the pointer grid can read keys. With Input Monitoring, manual mouse resizing updates column widths, and the right Option action mode can read keys.
 Without it, tripp-wm cannot detect mouse releases. Until both are granted, the menu shows which one
-is missing. launchd starts it at login and restarts it after a crash, but not
-after Quit. When it stops, it moves hidden windows back on screen.
+is missing. launchd starts it at login and restarts it after a crash or when
+another process asks it to quit, such as "Quit & Reopen" in System Settings, but
+not after Quit in its own menu. When it stops, it moves hidden windows back on screen.
 
 Run the tests before installing:
 

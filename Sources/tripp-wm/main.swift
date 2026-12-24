@@ -26,6 +26,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let problemItem = NSMenuItem()
     private let toggleItem = NSMenuItem()
     private var isEnabled = true
+    private var termination = Termination()
+    private var relaunches = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         do {
@@ -59,8 +61,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        relaunches = termination.shouldRelaunch()
+        return .terminateNow
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         shutDown()
+        if relaunches {
+            log("asked to quit by another process; exiting so launchd restarts tripp-wm")
+            exit(Termination.relaunchStatus)
+        }
     }
 
     // MARK: Startup
@@ -264,7 +275,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(withTitle: "Reload Config", action: #selector(reloadFromMenu), keyEquivalent: "r").target = self
         menu.addItem(withTitle: "Open Config", action: #selector(openConfig), keyEquivalent: "o").target = self
         menu.addItem(.separator())
-        menu.addItem(withTitle: "Quit tripp-wm", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        menu.addItem(withTitle: "Quit tripp-wm", action: #selector(quit), keyEquivalent: "q").target = self
         statusItem.menu = menu
         updateStatus()
     }
@@ -305,6 +316,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // long enough for macOS to turn the keyboard taps off.
         actionMode.reset()
         updateStatus()
+    }
+
+    @objc private func quit() {
+        termination.userQuit = true
+        NSApp.terminate(nil)
     }
 
     @objc private func reloadFromMenu() {

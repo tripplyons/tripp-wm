@@ -334,6 +334,22 @@ public struct WMState: Sendable {
         }.count
     }
 
+    /// Whether a window fills its monitor, either because the layout gives it
+    /// the whole area or because its app zoomed it or made it full screen.
+    public func fillsMonitor(_ id: WindowID, frame: CGRect) -> Bool {
+        // macOS leaves a margin around filled windows, and terminals round
+        // their size to whole cells.
+        let slack = settings.gaps + 10
+        var frames = [frame]
+        if case let .tiled(rect)? = layout()[id] {
+            frames.append(rect)
+        }
+        return monitors.contains { monitor in
+            let area = monitor.visibleFrame.insetBy(dx: slack, dy: slack)
+            return frames.contains { $0.contains(area) }
+        }
+    }
+
     public func monitor(withID id: MonitorID) -> Monitor? {
         monitors.first { $0.id == id }
     }
