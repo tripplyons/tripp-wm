@@ -63,13 +63,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         relaunches = termination.shouldRelaunch()
+        log("quitting: \(Termination.describe()), restart: \(relaunches)")
         return .terminateNow
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         shutDown()
         if relaunches {
-            log("asked to quit by another process; exiting so launchd restarts tripp-wm")
             exit(Termination.relaunchStatus)
         }
     }
